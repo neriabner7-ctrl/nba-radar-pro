@@ -1,173 +1,108 @@
-
 import streamlit as st
-import requests
 import pandas as pd
-from datetime import datetime
+import requests
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-st.set_page_config(
-    page_title="NBA RADAR PRO",
-    page_icon="🏀",
-    layout="wide"
-)
+st.set_page_config(page_title="NBA Radar Inteligente", page_icon="🏀", layout="wide")
 
-BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+ESPN_NEWS = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news"
 
-st.markdown("""
-<style>
-.stApp {background-color: #080d18; color: white;}
-h1 {color: #55a1ff;}
-h2, h3 {color: #ffffff;}
-div[data-testid="stMetric"] {
-    background: #141e30;
-    padding: 12px;
-    border-radius: 12px;
-}
-</style>
-""", unsafe_allow_html=True)
+@st.cache_data(ttl=300, show_spinner=False)
+def get_json(url):
+    response = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+    response.raise_for_status()
+    return response.json()
 
-@st.cache_data(ttl=60)
-def buscar_jogos():
-    url = f"{BASE}/scoreboard"
-    resposta = requests.get(url, timeout=20)
-    resposta.raise_for_status()
-    return resposta.json()
-
-@st.cache_data(ttl=45)
-def buscar_resumo(event_id):
-    url = f"{BASE}/summary?event={event_id}"
-    resposta = requests.get(url, timeout=20)
-    resposta.raise_for_status()
-    return resposta.json()
-
-def nome_time(team):
-    return team.get("displayName", "Time")
-
-def jogos_lista(data):
-    jogos = []
-    for evento in data.get("events", []):
-        competicao = evento.get("competitions", [{}])[0]
-        equipes = competicao.get("competitors", [])
-        casa = next((x for x in equipes if x.get("homeAway") == "home"), {})
-        fora = next((x for x in equipes if x.get("homeAway") == "away"), {})
-        status = evento.get("status", {}).get("type", {})
-        jogos.append({
-            "id": evento.get("id"),
-            "jogo": f"{nome_time(fora.get('team', {}))} x {nome_time(casa.get('team', {}))}",
-            "visitante": fora,
-            "mandante": casa,
-            "status": status.get("shortDetail", status.get("description", "A definir")),
-            "estado": status.get("state", "pre"),
-            "placar_visitante": fora.get("score", "-"),
-            "placar_mandante": casa.get("score", "-")
+def load_games():
+    data = get_json(ESPN_SCOREBOARD)
+    rows = []
+    for event in data.get("events", []):
+        comp = (event.get("competitions") or [{}])[0]
+        competitors = comp.get("competitors", [])
+        home = next((x for x in competitors if x.get("homeAway") == "home"), {})
+        away = next((x for x in competitors if x.get("homeAway") == "away"), {})
+        status = event.get("status", {}).get("type", {})
+        rows.append({
+            "Jogo": f'{away.get("team", {}).get("displayName", "Visitante")} x {home.get("team", {}).get("displayName", "Mandante")}',
+            "Data/hora": event.get("date", ""),
+            "Status": status.get("shortDetail", status.get("description", "—")),
+            "Visitante": away.get("team", {}).get("displayName", "—"),
+            "Mandante": home.get("team", {}).get("displayName", "—"),
+            "Placar": f'{away.get("score", "—")} - {home.get("score", "—")}',
+            "ID": event.get("id", "")
         })
-    return jogos
+    return rows
 
-st.title("🏀 NBA RADAR PRO")
-st.caption("Central automática de jogos, estatísticas e desempenho da NBA")
+def load_news():
+    data = get_json(ESPN_NEWS)
+    return data.get("articles", [])[:8]
 
-agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
-st.write(f"📅 {agora.strftime('%d/%m/%Y')}  |  🕒 {agora.strftime('%H:%M')} — Horário de Brasília")
+st.title("🏀 NBA RADAR INTELIGENTE")
+st.caption("Painel experimental de acompanhamento da NBA — dados de agenda e notícias carregados automaticamente.")
 
-if st.button("🔄 Atualizar dados", use_container_width=True):
-    st.cache_data.clear()
-    st.rerun()
+now_br = datetime.now(ZoneInfo("America/Sao_Paulo"))
+c1, c2, c3 = st.columns(3)
+c1.metric("Data", now_br.strftime("%d/%m/%Y"))
+c2.metric("Horário de Brasília", now_br.strftime("%H:%M"))
+c3.metric("Atualização", "A cada 5 minutos")
 
-try:
-    dados = buscar_jogos()
-    jogos = jogos_lista(dados)
-
-    ao_vivo = [j for j in jogos if j["estado"] == "in"]
-    finalizados = [j for j in jogos if j["estado"] == "post"]
-    futuros = [j for j in jogos if j["estado"] == "pre"]
-
-    a, b, c = st.columns(3)
-    a.metric("Jogos ao vivo", len(ao_vivo))
-    b.metric("Próximos jogos", len(futuros))
-    c.metric("Finalizados", len(finalizados))
-
+with st.sidebar:
+    st.header("⚙️ Configurações")
+    st.write("Os dados gerais são carregados automaticamente.")
+    refresh = st.button("🔄 Atualizar agora", use_container_width=True)
+    if refresh:
+        st.cache_data.clear()
+        st.rerun()
     st.divider()
+    st.caption("Próxima etapa: conectar estatísticas detalhadas por atleta e linhas de mercado.")
 
-    aba1, aba2, aba3 = st.tabs([
-        "🔥 AO VIVO", "📅 JOGOS", "📊 ESTATÍSTICAS"
-    ])
+tab1, tab2, tab3 = st.tabs(["📅 Jogos", "📰 Notícias", "🎯 Análise de oportunidades"])
 
-    with aba1:
-        st.subheader("Partidas em andamento")
-        if not ao_vivo:
-            st.info("Nenhuma partida ao vivo neste momento.")
-        for jogo in ao_vivo:
-            with st.container(border=True):
-                st.markdown(f"### {jogo['jogo']}")
-                x, y, z = st.columns([2, 1, 2])
-                x.metric("Visitante", jogo["placar_visitante"])
-                y.markdown(f"**{jogo['status']}**")
-                z.metric("Mandante", jogo["placar_mandante"])
-
-    with aba2:
-        st.subheader("Programação e resultados")
-        filtro = st.selectbox(
-            "Filtrar partidas",
-            ["Todos", "Próximos", "Ao vivo", "Finalizados"]
-        )
-        lista = {
-            "Todos": jogos,
-            "Próximos": futuros,
-            "Ao vivo": ao_vivo,
-            "Finalizados": finalizados
-        }[filtro]
-
-        for jogo in lista:
-            with st.container(border=True):
-                st.markdown(f"**{jogo['jogo']}**")
-                st.write(
-                    f"{jogo['placar_visitante']} x "
-                    f"{jogo['placar_mandante']}  |  {jogo['status']}"
-                )
-
-    with aba3:
-        st.subheader("Estatísticas das partidas")
-        if not jogos:
-            st.info("Não há partidas disponíveis para consultar.")
+with tab1:
+    st.subheader("Jogos da NBA")
+    try:
+        games = load_games()
+        if games:
+            df = pd.DataFrame(games)
+            st.dataframe(df[["Jogo", "Data/hora", "Status", "Placar"]], use_container_width=True, hide_index=True)
         else:
-            opcoes = {j["jogo"]: j["id"] for j in jogos}
-            escolhido = st.selectbox("Escolha uma partida", list(opcoes))
-            if st.button("Consultar estatísticas"):
-                with st.spinner("Buscando dados da partida..."):
-                    try:
-                        resumo = buscar_resumo(opcoes[escolhido])
-                        box = resumo.get("boxscore", {})
-                        grupos = box.get("players", [])
-                        tabelas = []
+            st.info("A fonte não retornou jogos para a data consultada.")
+    except Exception as e:
+        st.error(f"Não foi possível carregar a agenda agora: {e}")
+        st.caption("Confira sua conexão e tente atualizar novamente.")
 
-                        for grupo in grupos:
-                            time = grupo.get("team", {}).get("displayName", "Time")
-                            for categoria in grupo.get("statistics", []):
-                                nomes = categoria.get("labels", [])
-                                for atleta in categoria.get("athletes", []):
-                                    valores = atleta.get("stats", [])
-                                    linha = {
-                                        "Time": time,
-                                        "Jogador": atleta.get("athlete", {}).get("displayName", "Jogador")
-                                    }
-                                    linha.update(dict(zip(nomes, valores)))
-                                    tabelas.append(linha)
+with tab2:
+    st.subheader("Últimas notícias")
+    try:
+        articles = load_news()
+        if not articles:
+            st.info("Nenhuma notícia disponível neste momento.")
+        for article in articles:
+            title = article.get("headline", "Notícia NBA")
+            summary = article.get("description", "")
+            link = article.get("links", {}).get("web", {}).get("href", "")
+            st.markdown(f"**[{title}]({link})**" if link else f"**{title}**")
+            if summary:
+                st.write(summary)
+            st.divider()
+    except Exception as e:
+        st.warning(f"Notícias indisponíveis no momento: {e}")
 
-                        if tabelas:
-                            df = pd.DataFrame(tabelas)
-                            st.dataframe(df, use_container_width=True, hide_index=True)
-                        else:
-                            st.info("As estatísticas ainda não estão disponíveis para esta partida.")
-                    except Exception as erro:
-                        st.error(f"Não foi possível carregar as estatísticas: {erro}")
-
-    st.divider()
-    st.caption("Fonte de placares e dados de partidas: ESPN API pública.")
-
-except Exception as erro:
-    st.error("Não foi possível carregar os jogos agora.")
-    st.warning(f"Detalhes: {erro}")
-    st.info("Verifique sua conexão e tente atualizar novamente.")
+with tab3:
+    st.subheader("Radar de oportunidades")
+    st.warning("Esta primeira versão ainda não recomenda entradas. Ela prepara o painel; estatísticas individuais recentes, lesões confirmadas e linhas de casas precisam ser conectadas antes de calcular probabilidades com responsabilidade.")
+    st.markdown("""
+    **Módulos planejados**
+    - Últimos 5, 10 e 15 jogos por atleta.
+    - Médias e frequência de acerto por mercado.
+    - Divisão casa/fora e confronto direto.
+    - Minutos, titularidade, lesões e ausências.
+    - Comparação entre projeção estatística e linha/odd informada.
+    - Nota de confiança com justificativa e alerta de amostra pequena.
+    """)
+    st.info("Não existe aposta garantida. O radar deverá sinalizar 'sem oportunidade' quando os dados forem insuficientes ou a vantagem estimada não superar a margem de erro.")
 
 st.divider()
-st.caption("NBA RADAR PRO | Projeto em desenvolvimento")
+st.caption("Fontes desta versão: ESPN pública (agenda e notícias). Dados sujeitos a atraso, disponibilidade e alterações da fonte.")
